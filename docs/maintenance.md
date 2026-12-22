@@ -9,7 +9,7 @@ Radius 插件（`plugins/radius/relay-dial.ts`）和 `ws` 直接调用 `tls.conn
 - `tunnel.ts` 建立 CONNECT 隧道。`tls.connect` 要同步返回，所以先返回 `Duplex`，隧道建好前暂存 TLS 握手，30 秒内没有建好就报错。隧道流须保持可半开，否则对方关闭后来不及读走的数据会丢失。`install.ts` 再把 `TLSSocket` 的 `allowHalfOpen` 设回调用方的值，使它和直连时一样自动关闭。
 - `env.ts` 读取代理变量。规则须与 Node.js 的 HTTP Agent（`lib/internal/http.js` 的 `ProxyConfig`）一致，否则同一个地址会因发起方式不同而走不同的线路。
 
-经过隧道的 `TLSSocket` 没有 `remoteAddress`，也不触发 `connect` 事件，只触发 `secureConnect`。
+经过隧道的 `TLSSocket` 没有 `remoteAddress`，也不触发 `connect` 事件，只触发 `secureConnect`。它的 `ref` 和 `unref` 由 `install.ts` 转给到代理的连接。握手完成前不写数据就调用 `end()`，会报 `ERR_STREAM_WRITE_AFTER_END`，直连时不会。
 
 Roam 启动时，插件和 Radius 的加载没有约定先后。如果 Radius 的控制连接先建立，它会直连到下次重连为止；传输页面内容的连接在打开页面时才建立，不受影响。
 

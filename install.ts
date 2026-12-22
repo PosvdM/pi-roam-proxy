@@ -5,8 +5,8 @@ import tls, { type TLSSocket, type ConnectionOptions as TlsOptions } from "node:
 import type { ProxyRoute } from "./env.ts";
 import { Tunnel } from "./tunnel.ts";
 
-/** `allowHalfOpen` 有效，但 @types/node 没有写。 */
-type ConnectionOptions = TlsOptions & { allowHalfOpen?: boolean };
+/** `allowHalfOpen` 和 `signal` 有效，但 @types/node 没有写。 */
+type ConnectionOptions = TlsOptions & { allowHalfOpen?: boolean; signal?: AbortSignal };
 
 type Connect = (...args: unknown[]) => TLSSocket;
 
@@ -22,10 +22,13 @@ export function install(proxy: ProxyRoute): () => void {
 			const options = optionsOf(args);
 			// 自带 socket 的连接已经选好线路（包括 Node.js 自己建立的代理隧道），path 是本机套接字。
 			if (options.socket || options.path) return original(...args);
+			// 已中止的连接由原函数报错。它不会销毁传入的 socket。
+			if (options.signal?.aborted) return original(...args);
 			const host = options.host ?? "localhost";
 			const port = Number(options.port);
-			// 没有端口时由原函数报错。
-			if (!port || proxy.bypass(host, port)) return original(...args);
+			// 没有端口或端口无效时由原函数报错。
+			if (!(Number.isInteger(port) && port > 0 && port < 65_536) || proxy.bypass(host, port))
+				return original(...args);
 			const socket = new Tunnel(proxy, host, port, original);
 			return overTunnel(original, { ...options, socket }, args);
 		},
@@ -46,6 +49,15 @@ function overTunnel(original: Connect, options: ConnectionOptions & { socket: Tu
 		// 传入 socket 时 tls.connect 不处理 timeout，allowHalfOpen 则沿用 socket 的值。
 		if (options.timeout) secure.setTimeout(options.timeout);
 		secure.allowHalfOpen = options.allowHalfOpen === true;
+		// TLSSocket 的 ref 和 unref 到不了传入的流。
+		secure.ref = () => {
+			options.socket.ref();
+			return secure;
+		};
+		secure.unref = () => {
+			options.socket.unref();
+			return secure;
+		};
 		return secure;
 	} catch (error) {
 		// 选项无效时没有人接管隧道，它之后的连接错误会使进程退出。

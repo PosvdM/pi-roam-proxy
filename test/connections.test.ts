@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer as createHttpsServer } from "node:https";
@@ -135,6 +136,7 @@ it("代理拒绝或中途断开时连接报错", async (t) => {
 		["HTTP/1.1 407 Proxy Authentication Required\r\n\r\n", /407/],
 		["HTTP/1.1 502", /关闭了连接/],
 		["x".repeat(20_000), /过长/],
+		[`HTTP/1.1 407 ${"x".repeat(20_000)}\r\n\r\n`, /过长/],
 	] as const) {
 		const proxy = await connectProxy(t, 0, answer);
 		const restore = use(t, `http://127.0.0.1:${proxy.port}`);
@@ -216,4 +218,36 @@ it("代理一直不回应时报错", async (t) => {
 	const failed = assert.rejects(once(socket, "secureConnect"), /没有回应/);
 	t.mock.timers.tick(30_000);
 	await failed;
+});
+
+it("端口无效或 signal 已中止时与直连一致，不连接代理", async (t) => {
+	const proxy = createTcpServer();
+	const port = await listen(t, proxy);
+	proxy.on("connection", () => assert.fail("连接了代理"));
+	use(t, `http://127.0.0.1:${port}`);
+	for (const invalid of [-1, 1.5, 70_000])
+		assert.throws(() => tls.connect({ host: HOST, port: invalid }), { code: "ERR_SOCKET_BAD_PORT" });
+	const options = { host: HOST, port: 443, signal: AbortSignal.abort() };
+	await assert.rejects(once(tls.connect(options), "secureConnect"), { name: "AbortError" });
+	await sleep(100);
+});
+
+it("unref 后的连接不阻止进程退出，ref 可以恢复", async (t) => {
+	const port = await listen(t, createTcpServer());
+	const run = (code: string) =>
+		spawnSync(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				`import tls from "node:tls";
+				import { proxyFrom } from ${JSON.stringify(new URL("../env.ts", import.meta.url))};
+				import { install } from ${JSON.stringify(new URL("../install.ts", import.meta.url))};
+				install(proxyFrom({ HTTPS_PROXY: "http://127.0.0.1:${port}" }));
+				tls.connect({ host: "${HOST}", port: 443 })${code};`,
+			],
+			{ timeout: 2_000 },
+		);
+	assert.equal(run(".unref()").status, 0);
+	assert.equal(run(".unref().ref()").signal, "SIGTERM");
 });

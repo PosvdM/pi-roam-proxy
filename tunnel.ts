@@ -27,7 +27,7 @@ export class Tunnel extends Duplex {
 		const at = { host: proxy.host, port: proxy.port, allowHalfOpen: true };
 		this.#socket = proxy.secure ? tlsConnect({ ...at, servername: isIP(at.host) ? "" : at.host }) : netConnect(at);
 		this.#socket.setNoDelay(true).setKeepAlive(true, 60_000);
-		this.#timer = setTimeout(() => this.destroy(new Error("代理没有回应")), OPEN_MS);
+		this.#timer = setTimeout(() => this.destroy(new Error("代理没有回应")), OPEN_MS).unref();
 		const target = `${isIPv6(host) ? `[${host}]` : host}:${port}`;
 		const auth = proxy.authorization ? `Proxy-Authorization: ${proxy.authorization}\r\n` : "";
 		this.#socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${auth}\r\n`);
@@ -37,6 +37,14 @@ export class Tunnel extends Duplex {
 			.on("error", (error) => this.destroy(error))
 			// 正常结束后，这个流里可能还有没读走的数据，不能随 socket 一起销毁。
 			.on("close", () => this.#ended || this.destroy());
+	}
+
+	ref(): void {
+		this.#socket.ref();
+	}
+
+	unref(): void {
+		this.#socket.unref();
 	}
 
 	#end(): void {
@@ -51,10 +59,11 @@ export class Tunnel extends Duplex {
 	#answer(chunk: Buffer): void {
 		this.#head = Buffer.concat([this.#head, chunk]);
 		const end = this.#head.indexOf("\r\n\r\n");
-		if (end < 0) {
-			if (this.#head.length > MAX_HEAD_BYTES) this.destroy(new Error("代理的响应头过长"));
+		if ((end < 0 ? this.#head.length : end) > MAX_HEAD_BYTES) {
+			this.destroy(new Error("代理的响应头过长"));
 			return;
 		}
+		if (end < 0) return;
 		const status = /^HTTP\/1\.\d (\d{3})/.exec(this.#head.toString("latin1", 0, end))?.[1];
 		if (!status?.startsWith("2")) {
 			this.destroy(new Error(`代理拒绝建立隧道（${status ?? "响应无效"}）`));
@@ -65,6 +74,7 @@ export class Tunnel extends Duplex {
 		clearTimeout(this.#timer);
 		this.#open = true;
 		this.#ready?.();
+		this.#ready = undefined;
 		if (rest.length > 0) this.#receive(rest);
 	}
 
