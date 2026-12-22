@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer as createHttpsServer } from "node:https";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import { it, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import tls, { createServer, connect as namedConnect, type TLSSocket } from "node:tls";
@@ -168,4 +169,50 @@ it("本机、NO_PROXY 和自带 socket 的连接不接管，停用后还原", as
 	second();
 	assert.equal(tls.connect, original);
 	assert.equal(namedConnect, original);
+});
+
+it("对方关闭后连接自动关闭，不报错", async (t) => {
+	const port = await listen(
+		t,
+		createServer(pair, (socket) => void socket.on("error", () => {}).end("再见")),
+	);
+	const proxy = await connectProxy(t, port);
+	use(t, `http://127.0.0.1:${proxy.port}`);
+	const socket = tls.connect({ host: HOST, port: 443, servername: HOST, ca });
+	socket.resume();
+	await once(socket, "close", { signal: AbortSignal.timeout(3_000) });
+	assert.equal(socket.errored, null);
+});
+
+it("对方不发 close_notify 就断开时，连接也自动关闭", async (t) => {
+	const port = await listen(
+		t,
+		createServer(pair, (socket) => {
+			socket.on("error", () => {});
+			socket.write("再见", () => (socket as unknown as { _parent: Socket })._parent?.end());
+		}),
+	);
+	const proxy = await connectProxy(t, port);
+	use(t, `http://127.0.0.1:${proxy.port}`);
+	const socket = tls.connect({ host: HOST, port: 443, servername: HOST, ca });
+	socket.resume();
+	await once(socket, "close", { signal: AbortSignal.timeout(3_000) });
+	assert.equal(socket.errored, null);
+});
+
+it("TLS 选项无效时只抛出错误，不留下无人处理的连接", async (t) => {
+	use(t, "http://127.0.0.1:9");
+	assert.throws(() => tls.connect({ host: HOST, port: 443, cert: "无效", key: "无效" }));
+	// 代理拒绝连接的错误在之后到达，无人处理时会使测试进程退出。
+	await sleep(100);
+});
+
+it("代理一直不回应时报错", async (t) => {
+	const port = await listen(t, createTcpServer());
+	use(t, `http://127.0.0.1:${port}`);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const socket = tls.connect({ host: HOST, port: 443 });
+	const failed = assert.rejects(once(socket, "secureConnect"), /没有回应/);
+	t.mock.timers.tick(30_000);
+	await failed;
 });

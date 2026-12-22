@@ -1,8 +1,12 @@
 import { isIP, isIPv6, connect as netConnect, type Socket } from "node:net";
 import { Duplex } from "node:stream";
+import type { ProxyRoute } from "./env.ts";
 
 /** 代理回应的响应头超过这个长度时放弃。 */
 const MAX_HEAD_BYTES = 16 * 1024;
+
+/** 连接代理和等待它回应的时限。调用方不一定设超时。 */
+const OPEN_MS = 30_000;
 
 /**
  * 经 HTTP 代理的 CONNECT 隧道。tls.connect 要同步返回，所以先交出这个流，隧道建好前写入的数据（TLS 握手）等在
@@ -10,22 +14,22 @@ const MAX_HEAD_BYTES = 16 * 1024;
  */
 export class Tunnel extends Duplex {
 	readonly #socket: Socket;
+	readonly #timer: NodeJS.Timeout;
 	#open = false;
 	#ended = false;
 	#ready: (() => void) | undefined;
 	#head = Buffer.alloc(0);
 
 	/** `tlsConnect` 是未替换的 tls.connect，用来连接 https:// 代理。 */
-	constructor(proxy: URL, host: string, port: number, tlsConnect: (options: object) => Socket) {
+	constructor(proxy: ProxyRoute, host: string, port: number, tlsConnect: (options: object) => Socket) {
 		super();
-		const secure = proxy.protocol === "https:";
-		const address = proxy.hostname.replace(/^\[|\]$/g, "");
-		const at = { host: address, port: Number(proxy.port) || (secure ? 443 : 80) };
-		this.#socket = secure ? tlsConnect({ ...at, servername: isIP(address) ? "" : address }) : netConnect(at);
+		// 对方结束后仍可写：TLSSocket 随后要写 close_notify，写不进去会报错。
+		const at = { host: proxy.host, port: proxy.port, allowHalfOpen: true };
+		this.#socket = proxy.secure ? tlsConnect({ ...at, servername: isIP(at.host) ? "" : at.host }) : netConnect(at);
 		this.#socket.setNoDelay(true).setKeepAlive(true, 60_000);
+		this.#timer = setTimeout(() => this.destroy(new Error("代理没有回应")), OPEN_MS);
 		const target = `${isIPv6(host) ? `[${host}]` : host}:${port}`;
-		const login = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
-		const auth = login === ":" ? "" : `Proxy-Authorization: Basic ${Buffer.from(login).toString("base64")}\r\n`;
+		const auth = proxy.authorization ? `Proxy-Authorization: ${proxy.authorization}\r\n` : "";
 		this.#socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${auth}\r\n`);
 		this.#socket
 			.on("data", (chunk: Buffer) => (this.#open ? this.#receive(chunk) : this.#answer(chunk)))
@@ -58,6 +62,7 @@ export class Tunnel extends Duplex {
 		}
 		const rest = this.#head.subarray(end + 4);
 		this.#head = Buffer.alloc(0);
+		clearTimeout(this.#timer);
 		this.#open = true;
 		this.#ready?.();
 		if (rest.length > 0) this.#receive(rest);
@@ -83,6 +88,7 @@ export class Tunnel extends Duplex {
 	}
 
 	override _destroy(error: Error | null, done: (error: Error | null) => void): void {
+		clearTimeout(this.#timer);
 		this.#socket.destroy();
 		done(error);
 	}

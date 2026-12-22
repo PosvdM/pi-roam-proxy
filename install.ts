@@ -1,9 +1,12 @@
 // Radius 插件和 ws 直接调用 tls.connect，不经过会读代理变量的 HTTP Agent，也没有可配置的入口，只能替换这个函数。
 
 import { syncBuiltinESMExports } from "node:module";
-import tls, { type ConnectionOptions, type TLSSocket } from "node:tls";
+import tls, { type TLSSocket, type ConnectionOptions as TlsOptions } from "node:tls";
 import type { ProxyRoute } from "./env.ts";
 import { Tunnel } from "./tunnel.ts";
+
+/** `allowHalfOpen` 有效，但 @types/node 没有写。 */
+type ConnectionOptions = TlsOptions & { allowHalfOpen?: boolean };
 
 type Connect = (...args: unknown[]) => TLSSocket;
 
@@ -21,14 +24,13 @@ export function install(proxy: ProxyRoute): () => void {
 			if (options.socket || options.path) return original(...args);
 			const host = options.host ?? "localhost";
 			const port = Number(options.port);
-			if (proxy.bypass(host, port)) return original(...args);
-			const socket = new Tunnel(proxy.url, host, port, original);
-			const secure = original(
-				{ ...options, socket },
-				args.find((arg) => typeof arg === "function"),
-			);
-			// 传入 socket 时 tls.connect 不处理 timeout。
+			// 没有端口时由原函数报错。
+			if (!port || proxy.bypass(host, port)) return original(...args);
+			const socket = new Tunnel(proxy, host, port, original);
+			const secure = overTunnel(original, { ...options, socket }, args);
+			// 传入 socket 时 tls.connect 不处理 timeout，allowHalfOpen 则沿用 socket 的值。
 			if (options.timeout) secure.setTimeout(options.timeout);
+			secure.allowHalfOpen = options.allowHalfOpen === true;
 			return secure;
 		},
 		{ [ORIGINAL]: original },
@@ -37,6 +39,19 @@ export function install(proxy: ProxyRoute): () => void {
 	return () => {
 		if ((tls.connect as Connect) === connect) replace(original);
 	};
+}
+
+function overTunnel(original: Connect, options: ConnectionOptions & { socket: Tunnel }, args: readonly unknown[]) {
+	try {
+		return original(
+			options,
+			args.find((arg) => typeof arg === "function"),
+		);
+	} catch (error) {
+		// 选项无效时没有人接管隧道，它之后的连接错误会使进程退出。
+		options.socket.on("error", () => {}).destroy();
+		throw error;
+	}
 }
 
 function replace(connect: Connect): void {

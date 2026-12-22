@@ -1,4 +1,4 @@
-# 代理
+# 代理接管
 
 让 [Pi Roam](https://www.npmjs.com/package/@earendil-works/pi-roam) 主服务中不读代理变量的外网连接也走 `HTTPS_PROXY`，不需要开启 Clash 等代理软件的 TUN 模式。插件名为 `posvdm.proxy`。
 
@@ -54,8 +54,8 @@ try {
 
 | 变量 | 作用 |
 | --- | --- |
-| `HTTPS_PROXY` | 代理地址，须以 `http://` 或 `https://` 开头，可以带用户名和密码。不支持 `socks5://`。Clash 填混合端口，如 `http://127.0.0.1:7890`。 |
-| `NO_PROXY` | 直连的地址，用逗号分隔，写法与 [Node.js](https://nodejs.org/api/http.html#built-in-proxy-support) 相同。本机地址始终直连。 |
+| `HTTPS_PROXY` | 代理地址，须以 `http://` 或 `https://` 开头，可以带用户名和密码，其中的特殊字符须编码（如 `%` 写成 `%25`）。不支持 `socks5://`。Clash 填混合端口，如 `http://127.0.0.1:7890`。 |
+| `NO_PROXY` | 直连的地址，用逗号分隔，写法与 [Node.js 的 HTTP Agent](https://nodejs.org/api/http.html#built-in-proxy-support) 相同。本机地址始终直连。 |
 | `NODE_USE_ENV_PROXY` | 设为 `1` 后，Node.js 自己发起的普通 HTTP 请求（如模型请求）也走代理。本插件不依赖它，建议一并设置。 |
 
 没有设置 `HTTPS_PROXY` 时插件不起作用。地址无法使用时，插件不生效并在 Roam 的日志中报错。
@@ -69,11 +69,7 @@ try {
 
 ### 确认生效
 
-在 macOS 或 Linux 上，查看连到代理端口的进程，其中应有 Roam 的主服务（命令行含 `pi-roam.js server`）：
-
-```sh
-lsof -nP -iTCP:7890 -sTCP:ESTABLISHED
-```
+重新打开远程访问后，在代理软件的连接列表中查找 `radius.pi.dev`。能找到进程为 `node` 的连接，说明 Radius 已经过代理。
 
 ## 开发
 
