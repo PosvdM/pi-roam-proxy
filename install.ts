@@ -1,0 +1,55 @@
+// Radius 插件和 ws 直接调用 tls.connect，不经过会读代理变量的 HTTP Agent，也没有可配置的入口，只能替换这个函数。
+
+import { syncBuiltinESMExports } from "node:module";
+import tls, { type ConnectionOptions, type TLSSocket } from "node:tls";
+import type { ProxyRoute } from "./env.ts";
+import { Tunnel } from "./tunnel.ts";
+
+type Connect = (...args: unknown[]) => TLSSocket;
+
+const ORIGINAL = Symbol.for("posvdm.proxy.original");
+
+/** 让本进程的 TLS 连接走代理，返回还原函数。 */
+export function install(proxy: ProxyRoute): () => void {
+	const current = tls.connect as Connect & { [ORIGINAL]?: Connect };
+	// 重新加载插件时，新一代可能先于旧一代退出。取最初的函数，避免一层套一层。
+	const original = current[ORIGINAL] ?? current;
+	const connect = Object.assign(
+		(...args: unknown[]) => {
+			const options = optionsOf(args);
+			// 自带 socket 的连接已经选好线路（包括 Node.js 自己建立的代理隧道），path 是本机套接字。
+			if (options.socket || options.path) return original(...args);
+			const host = options.host ?? "localhost";
+			const port = Number(options.port);
+			if (proxy.bypass(host, port)) return original(...args);
+			const socket = new Tunnel(proxy.url, host, port, original);
+			const secure = original(
+				{ ...options, socket },
+				args.find((arg) => typeof arg === "function"),
+			);
+			// 传入 socket 时 tls.connect 不处理 timeout。
+			if (options.timeout) secure.setTimeout(options.timeout);
+			return secure;
+		},
+		{ [ORIGINAL]: original },
+	);
+	replace(connect);
+	return () => {
+		if ((tls.connect as Connect) === connect) replace(original);
+	};
+}
+
+function replace(connect: Connect): void {
+	tls.connect = connect as typeof tls.connect;
+	// 使 `import { connect } from "node:tls"` 得到的函数一起更新。
+	syncBuiltinESMExports();
+}
+
+/** 合并 tls.connect 各种写法的参数：(options)、(port, host, options)、(port, options)、(path, options)。 */
+function optionsOf(args: readonly unknown[]): ConnectionOptions {
+	const [first, second] = args;
+	const options = Object.assign({}, ...args.filter((arg) => typeof arg === "object")) as ConnectionOptions;
+	if (typeof first === "object") return options;
+	if (typeof first === "string" && Number.isNaN(Number(first))) return { ...options, path: first };
+	return { ...options, port: Number(first), ...(typeof second === "string" && { host: second }) };
+}
