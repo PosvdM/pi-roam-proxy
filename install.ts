@@ -27,11 +27,7 @@ export function install(proxy: ProxyRoute): () => void {
 			// 没有端口时由原函数报错。
 			if (!port || proxy.bypass(host, port)) return original(...args);
 			const socket = new Tunnel(proxy, host, port, original);
-			const secure = overTunnel(original, { ...options, socket }, args);
-			// 传入 socket 时 tls.connect 不处理 timeout，allowHalfOpen 则沿用 socket 的值。
-			if (options.timeout) secure.setTimeout(options.timeout);
-			secure.allowHalfOpen = options.allowHalfOpen === true;
-			return secure;
+			return overTunnel(original, { ...options, socket }, args);
 		},
 		{ [ORIGINAL]: original },
 	);
@@ -43,10 +39,14 @@ export function install(proxy: ProxyRoute): () => void {
 
 function overTunnel(original: Connect, options: ConnectionOptions & { socket: Tunnel }, args: readonly unknown[]) {
 	try {
-		return original(
+		const secure = original(
 			options,
 			args.find((arg) => typeof arg === "function"),
 		);
+		// 传入 socket 时 tls.connect 不处理 timeout，allowHalfOpen 则沿用 socket 的值。
+		if (options.timeout) secure.setTimeout(options.timeout);
+		secure.allowHalfOpen = options.allowHalfOpen === true;
+		return secure;
 	} catch (error) {
 		// 选项无效时没有人接管隧道，它之后的连接错误会使进程退出。
 		options.socket.on("error", () => {}).destroy();

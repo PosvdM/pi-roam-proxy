@@ -203,6 +203,7 @@ it("对方不发 close_notify 就断开时，连接也自动关闭", async (t) =
 it("TLS 选项无效时只抛出错误，不留下无人处理的连接", async (t) => {
 	use(t, "http://127.0.0.1:9");
 	assert.throws(() => tls.connect({ host: HOST, port: 443, cert: "无效", key: "无效" }));
+	assert.throws(() => tls.connect({ host: HOST, port: 443, timeout: -5 }), /ERR_OUT_OF_RANGE|msecs/);
 	// 代理拒绝连接的错误在之后到达，无人处理时会使测试进程退出。
 	await sleep(100);
 });
