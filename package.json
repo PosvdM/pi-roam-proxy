@@ -1,6 +1,6 @@
 {
 	"name": "pi-roam-proxy",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Pi Roam 插件：让 Radius 远程访问等不读代理变量的外网连接走 HTTPS_PROXY",
 	"keywords": [
 		"pi-roam",
@@ -9,7 +9,7 @@
 		"radius",
 		"代理"
 	],
-	"license": "MIT",
+	"license": "AGPL-3.0-or-later",
 	"homepage": "https://github.com/PosvdM/pi-roam-proxy#readme",
 	"bugs": {
 		"url": "https://github.com/PosvdM/pi-roam-proxy/issues"
